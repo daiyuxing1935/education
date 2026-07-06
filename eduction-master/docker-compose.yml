@@ -1,0 +1,22 @@
+services:
+  backend:
+    build: ./backend
+    container_name: ai-learning-backend
+    ports:
+      - "8001:8000"
+    volumes:
+      - backend_data:/app/data
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    container_name: ai-learning-frontend
+    ports:
+      - "5174:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  backend_data:
+    driver: local

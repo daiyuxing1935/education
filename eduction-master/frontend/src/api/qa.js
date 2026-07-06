@@ -1,0 +1,75 @@
+import request from './request'
+
+export const askQuestion = (data) => request.post('/qa/ask', data)
+export const getQAHistory = (page = 1) => request.get('/qa/history', { params: { page } })
+
+/**
+ * 流式提问 — 使用SSE实时接收AI回答
+ * @param {Object} data — { question, question_type, explanation_level, context }
+ * @param {Function} onChunk — 每收到一个文本块时调用 (chunkText: string)
+ * @param {Function} onDone — 流结束时调用 (fullAnswer: string)
+ * @param {Function} onError — 出错时调用 (error: Error)
+ * @returns {Function} abort — 调用以取消请求
+ */
+export function askQuestionStream(data, { onChunk, onDone, onError }) {
+  const token = localStorage.getItem('token')
+  const controller = new AbortController()
+
+  fetch('/api/qa/ask/stream', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': token ? `Bearer ${token}` : ''
+    },
+    body: JSON.stringify(data),
+    signal: controller.signal
+  }).then(async response => {
+    if (!response.ok) {
+      // 非200响应，读取错误信息
+      const errData = await response.json().catch(() => ({ detail: '请求失败' }))
+      onError(new Error(errData.detail || `HTTP ${response.status}`))
+      return
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let fullAnswer = ''
+    let buffer = ''
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      // 最后一个可能不完整，保留到下次处理
+      buffer = lines.pop() || ''
+
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          const data = line.slice(6).trim()
+          if (data === '[DONE]') continue
+          try {
+            const parsed = JSON.parse(data)
+            if (parsed.content) {
+              fullAnswer += parsed.content
+              onChunk(parsed.content, fullAnswer)
+            }
+            if (parsed.error) {
+              onError(new Error(parsed.error))
+              return
+            }
+          } catch (e) {
+            // 非JSON行，忽略
+          }
+        }
+      }
+    }
+    onDone(fullAnswer)
+  }).catch(err => {
+    if (err.name === 'AbortError') return
+    onError(err)
+  })
+
+  return () => controller.abort()
+}
